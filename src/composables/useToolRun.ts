@@ -95,6 +95,7 @@ export interface ToolRun {
 interface InternalRecord extends ToolResult {
   /** dirty 会就地变更，不走 reactive 的 readonly 视图 */
   dirty: boolean
+  fingerprint: string
 }
 
 export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
@@ -145,7 +146,7 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
     outputs: Blob[],
     size: number,
     meta: ResultMeta,
-    dirty: boolean
+    fingerprint: string
   ): ToolResult | null => {
     if (outputs.length === 0) return null
     const existing = records.get(id)
@@ -158,7 +159,8 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
       // 多产出不建预览：切图结果没有单一代表图，建了也只是浪费一条 URL
       preview: outputs.length === 1 ? URL.createObjectURL(outputs[0]!) : '',
       size,
-      dirty,
+      dirty: fingerprint !== settingsFingerprint(),
+      fingerprint,
       meta
     }
     records.set(id, record)
@@ -166,11 +168,13 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
     return record
   }
 
-  const markAllDirty = () => {
+  const refreshDirty = () => {
+    const fingerprint = settingsFingerprint()
     let changed = false
     records.forEach((record) => {
-      if (!record.dirty) {
-        record.dirty = true
+      const dirty = record.fingerprint !== fingerprint
+      if (record.dirty !== dirty) {
+        record.dirty = dirty
         changed = true
       }
     })
@@ -218,10 +222,10 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
     if (dirtyTimer) clearTimeout(dirtyTimer)
     const delay = spec.dirtyDebounceMs ?? 0
     if (delay <= 0) {
-      markAllDirty()
+      refreshDirty()
       return
     }
-    dirtyTimer = setTimeout(markAllDirty, delay)
+    dirtyTimer = setTimeout(refreshDirty, delay)
   }
 
   /**
@@ -232,32 +236,24 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
    * 在读取过程中会把这些 ref 登记为 watch 的依赖，因此不需要额外的 untrack
    * （Vue 的 untrack 与 pauseTracking 均未从 vue 根导出，不依赖内部 API）。
    */
-  const optionsFingerprint = () => {
+  const fingerprintValue = (value: unknown) => {
     try {
-      return JSON.stringify(spec.options())
+      return JSON.stringify(value)
     } catch {
       // 循环引用等异常不应让整个工具失效，退化为只看显式源
       return ''
     }
   }
 
-  const stopDirtyWatch = watch(
-    () => [
-      optionsFingerprint(),
-      // 显式解包 ref：JSON.stringify 不会自动读 ref 的 .value，直接 stringify
-      // 得到的是内部实现字段且不建立依赖，watch 永远不会触发
-      ...(spec.dirtySources ?? []).map((s) => {
-        const raw = isRef(s) ? s.value : s
-        try {
-          return JSON.stringify(raw)
-        } catch {
-          return ''
-        }
-      })
-    ],
-    scheduleDirty,
-    { deep: true }
-  )
+  const settingsFingerprint = (options = spec.options()) =>
+    JSON.stringify([
+      fingerprintValue(options),
+      ...(spec.dirtySources ?? []).map((source) =>
+        fingerprintValue(isRef(source) ? source.value : source)
+      )
+    ])
+
+  const stopDirtyWatch = watch(() => settingsFingerprint(), scheduleDirty)
 
   // ── CTA ───────────────────────────────────────────────────────────
   const anyDirty = computed(() => {
@@ -303,6 +299,7 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
 
   // ── 处理 ──────────────────────────────────────────────────────────
   const act = async (): Promise<string[]> => {
+    if (cta.value.action === 'export') refreshDirty()
     const current = cta.value.action
 
     if (current === 'abort') {
@@ -323,6 +320,7 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
     if (spec.blocked?.()) return []
 
     const options = spec.options()
+    const fingerprint = settingsFingerprint(options)
     const written: string[] = []
 
     const onResult = (id: string, raw: unknown) => {
@@ -337,7 +335,7 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
           width: normalized.width,
           height: normalized.height
         },
-        false
+        fingerprint
       )
       if (!record) return
       written.push(id)
@@ -403,7 +401,7 @@ export function useToolRun<O extends object>(spec: ToolSpec<O>): ToolRun {
   const commitResult = (id: string, outputs: Blob[], meta: ResultMeta = {}) => {
     if (outputs.length === 0) return
     const size = outputs.reduce((sum, b) => sum + b.size, 0)
-    const record = writeResult(id, outputs, size, meta, false)
+    const record = writeResult(id, outputs, size, meta, settingsFingerprint())
     if (!record) return
     store.updateImage(id, { status: 'done', progress: 1, error: undefined })
     void spec.onResult?.(id, record)

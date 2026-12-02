@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Languages, Check } from 'lucide-vue-next'
-import { useStorage } from '@vueuse/core'
+import { selectLocale } from '../../i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -16,7 +16,6 @@ const props = withDefaults(
 )
 
 const { locale, t } = useI18n()
-const savedLocale = useStorage('imago-locale', 'zh-CN')
 
 const isOpen = ref(false)
 
@@ -33,7 +32,9 @@ const languages = [
   { code: 'tr', name: 'Türkçe' }
 ]
 
-const currentLanguageName = ref('')
+const currentLanguageName = computed(
+  () => languages.find((language) => language.code === locale.value)?.name ?? t('nav.language')
+)
 
 const menuPositionClass = computed(() => {
   const horizontal = props.align === 'right' ? 'right-0' : 'left-0'
@@ -53,16 +54,12 @@ const leaveToClass = computed(() =>
     : 'transform scale-95 translate-y-2 opacity-0'
 )
 
-const updateCurrentName = () => {
-  const lang = languages.find((l) => l.code === locale.value)
-  currentLanguageName.value = lang ? lang.name : 'Language'
-}
-
-const setLanguage = (code: string) => {
-  locale.value = code
-  savedLocale.value = code
-  updateCurrentName()
-  isOpen.value = false
+const setLanguage = async (code: string) => {
+  try {
+    if (await selectLocale(code)) isOpen.value = false
+  } catch (error) {
+    console.warn('Failed to switch language', error)
+  }
 }
 
 const handleWindowClick = (e: MouseEvent) => {
@@ -73,7 +70,6 @@ const handleWindowClick = (e: MouseEvent) => {
 }
 
 onMounted(() => {
-  updateCurrentName()
   window.addEventListener('click', handleWindowClick)
 })
 

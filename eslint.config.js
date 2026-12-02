@@ -40,6 +40,7 @@ export default tsESLint.config(
   {
     ignores: [
       'dist/**',
+      '.tmp/**',
       'node_modules/**',
       'public/**',
       'temp_impeccable/**',

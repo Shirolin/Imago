@@ -1,38 +1,64 @@
 import { createI18n } from 'vue-i18n'
 import { useStorage } from '@vueuse/core'
 
-import de from './locales/de.json'
 import en from './locales/en.json'
-import es from './locales/es.json'
-import fr from './locales/fr.json'
-import ja from './locales/ja.json'
-import ko from './locales/ko.json'
-import ptBR from './locales/pt-BR.json'
-import tr from './locales/tr.json'
-import zhCN from './locales/zh-CN.json'
-import zhTW from './locales/zh-TW.json'
 
-const messages = {
-  de,
-  en,
-  es,
-  fr,
-  ja,
-  ko,
-  'pt-BR': ptBR,
-  tr,
-  'zh-CN': zhCN,
-  'zh-TW': zhTW
+const fallbackLocale = 'en'
+const messages = import.meta.glob<typeof en>(['./locales/*.json', '!./locales/en.json'], {
+  import: 'default'
+})
+const supportedLocales = [
+  fallbackLocale,
+  ...Object.keys(messages).map((path) => path.slice(10, -5))
+]
+
+const matchLocale = (tag: string) => {
+  const lower = tag.toLowerCase()
+  const exact = supportedLocales.find((code) => code.toLowerCase() === lower)
+  if (exact) return exact
+  const [language] = lower.split('-')
+  if (language === 'zh') return /^zh-(hant|hk|mo|tw)(-|$)/.test(lower) ? 'zh-TW' : 'zh-CN'
+  if (language === 'pt') return 'pt-BR'
+  return supportedLocales.find((code) => code === language) ?? fallbackLocale
 }
 
-const defaultLocale = navigator.language || 'zh-CN'
-const initialLocale = useStorage('imago-locale', defaultLocale).value
-
+const savedLocale = useStorage('imago-locale', navigator.language || 'zh-CN', undefined, {
+  writeDefaults: false
+})
+const initialMessages: Record<string, typeof en> = { en }
 const i18n = createI18n({
   legacy: false,
-  locale: initialLocale,
-  fallbackLocale: 'en',
-  messages
+  locale: fallbackLocale,
+  fallbackLocale,
+  messages: initialMessages
 })
+
+let latestRequest = 0
+
+async function setAppLocale(tag: string) {
+  const locale = matchLocale(tag)
+  const request = ++latestRequest
+  if (!i18n.global.availableLocales.includes(locale)) {
+    const load = messages[`./locales/${locale}.json`]
+    if (load) i18n.global.setLocaleMessage(locale, await load())
+  }
+  if (request !== latestRequest) return false
+  i18n.global.locale.value = locale
+  return true
+}
+
+export async function initializeLocale() {
+  try {
+    await setAppLocale(savedLocale.value)
+  } catch (error) {
+    console.warn('Failed to load the initial language', error)
+  }
+}
+
+export async function selectLocale(code: string) {
+  const applied = await setAppLocale(code)
+  if (applied) savedLocale.value = i18n.global.locale.value
+  return applied
+}
 
 export default i18n

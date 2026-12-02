@@ -84,6 +84,8 @@ const THUMB_MAX_SIDE = 2048
 const previewErrorIds = ref<Set<string>>(new Set())
 let isDrawingRaf = false
 let pendingDraw = false
+let drawRevision = 0
+let disposed = false
 
 const closeBitmap = (src: HTMLImageElement | ImageBitmap) => {
   if (src instanceof ImageBitmap) src.close()
@@ -137,7 +139,11 @@ const loadPreviewImage = (imgData: ImageItem): Promise<HTMLImageElement | ImageB
   void promise.then(
     (src) => {
       pendingThumbLoads.delete(imgData.id)
-      if (store.images.some((img) => img.id === imgData.id)) thumbCache.set(imgData.id, src)
+      if (!disposed && store.images.some((img) => img.id === imgData.id)) {
+        thumbCache.set(imgData.id, src)
+      } else {
+        closeBitmap(src)
+      }
     },
     () => pendingThumbLoads.delete(imgData.id)
   )
@@ -153,19 +159,29 @@ const previewErrorText = computed(() => {
   return names.length > 0 ? `部分图片无法预览，已跳过: ${names.join('、')}` : ''
 })
 
-const drawPreview = async () => {
+const drawPreview = async (revision: number) => {
   const canvas = canvasRef.value
   const ctx = canvas?.getContext('2d')
-  if (!canvas || !ctx || store.images.length === 0) return
+  const items = [...store.images]
+  if (!canvas || !ctx || items.length === 0) return
 
   // P0-1：Promise.allSettled 隔离解码失败的图片，单张失败不卡死整块画布
-  const settled = await Promise.allSettled(store.images.map(loadPreviewImage))
+  const settled = await Promise.allSettled(items.map(loadPreviewImage))
+  if (disposed || revision !== drawRevision || canvas !== canvasRef.value) return
   const loadedImages: (HTMLImageElement | ImageBitmap)[] = []
+  const dimensions: { width: number; height: number }[] = []
   const failedIds = new Set<string>()
-  store.images.forEach((item, i) => {
+  items.forEach((item, i) => {
     const r = settled[i]
-    if (r && r.status === 'fulfilled') loadedImages.push(r.value)
-    else failedIds.add(item.id)
+    if (r?.status === 'fulfilled') {
+      loadedImages.push(r.value)
+      dimensions.push({
+        width: item.width ?? r.value.width,
+        height: item.height ?? r.value.height
+      })
+    } else {
+      failedIds.add(item.id)
+    }
   })
   previewErrorIds.value = failedIds
 
@@ -177,17 +193,14 @@ const drawPreview = async () => {
   }
 
   // 布局几何与导出引擎共用 lib/combineLayout,预览结果与导出不会分叉
-  const layout = computeLayout(
-    loadedImages.map((src) => ({ width: src.width, height: src.height })),
-    {
-      direction: combineDirection.value,
-      layoutMode: layoutMode.value,
-      alignment: alignment.value,
-      spacing: spacing.value,
-      columns: columns.value,
-      padding: padding.value
-    }
-  )
+  const layout = computeLayout(dimensions, {
+    direction: combineDirection.value,
+    layoutMode: layoutMode.value,
+    alignment: alignment.value,
+    spacing: spacing.value,
+    columns: columns.value,
+    padding: padding.value
+  })
   const finalW = layout.width
   const finalH = layout.height
 
@@ -206,6 +219,7 @@ const drawPreview = async () => {
     // 【核心修复】：如果是初始加载或重大属性变化，执行 AutoFit
     if (isInitialLoad.value) {
       nextTick(() => {
+        if (disposed || revision !== drawRevision) return
         workspaceRef.value?.triggerAutoFit(scaledW, scaledH, 80, false)
         isInitialLoad.value = false
       })
@@ -221,6 +235,8 @@ const drawPreview = async () => {
 }
 
 const requestDraw = () => {
+  if (disposed) return
+  drawRevision++
   // P1-5：rAF 合并重绘；绘制期间收到的新请求合并为一次（pendingDraw），
   // 拖动参数时每帧至多重绘一次，避免同步阻塞
   if (isDrawingRaf) {
@@ -229,7 +245,8 @@ const requestDraw = () => {
   }
   isDrawingRaf = true
   requestAnimationFrame(() => {
-    drawPreview()
+    if (disposed) return
+    drawPreview(drawRevision)
       .catch(() => {
         /* 预览绘制异常不打断后续重绘 */
       })
@@ -251,6 +268,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
   if (sortNoticeTimer) clearTimeout(sortNoticeTimer)
   // 释放预览降采样位图（ImageBitmap 需显式 close 才能回收显存/内存）
   thumbCache.forEach(closeBitmap)

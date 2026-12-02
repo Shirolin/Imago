@@ -1,7 +1,7 @@
 import { createApp, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { createRouter, createWebHistory } from 'vue-router'
-import i18n from './i18n'
+import i18n, { initializeLocale } from './i18n'
 import './style.css'
 import App from './App.vue'
 
@@ -93,13 +93,9 @@ const updateTitle = () => {
   }
 }
 
-/** Map app locale codes to BCP 47 for typography (hyphens / keep-all). */
 const syncHtmlLang = (locale: string) => {
-  const lang = locale.startsWith('pt') ? 'pt' : locale.split('-')[0] || locale
-  document.documentElement.lang = lang
+  document.documentElement.lang = locale
 }
-
-syncHtmlLang(i18n.global.locale.value)
 
 // --- SEO & GEO: 动态标题更新 ---
 router.afterEach(() => {
@@ -114,11 +110,12 @@ watch(
   }
 )
 
-const app = createApp(App)
-const pinia = createPinia()
-
-app.use(i18n)
-app.use(pinia)
-app.use(router)
-router.isReady().then(updateTitle)
-app.mount('#app')
+void initializeLocale().then(() => {
+  syncHtmlLang(i18n.global.locale.value)
+  const app = createApp(App)
+  app.use(i18n)
+  app.use(createPinia())
+  app.use(router)
+  router.isReady().then(updateTitle)
+  app.mount('#app')
+})

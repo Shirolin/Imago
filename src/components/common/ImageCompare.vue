@@ -29,6 +29,19 @@ const beforeUrl = ref<string>('')
 const afterUrl = ref<string>('')
 const isDecoding = ref(true)
 const error = ref<string | null>(null)
+const ownedUrls: string[] = []
+let loadId = 0
+
+const releaseUrls = () => {
+  ownedUrls.splice(0).forEach((url) => URL.revokeObjectURL(url))
+}
+
+const resolveUrl = (source: string | Blob) => {
+  if (typeof source === 'string') return source
+  const url = URL.createObjectURL(source)
+  ownedUrls.push(url)
+  return url
+}
 
 // --- 物理变换状态 (Physical Transform) ---
 const zoom = ref(1)
@@ -76,34 +89,26 @@ const updateFitView = () => {
 }
 
 const initUrls = async () => {
+  const id = ++loadId
   isDecoding.value = true
   error.value = null
+  releaseUrls()
   try {
-    if (beforeUrl.value && beforeUrl.value.startsWith('blob:')) URL.revokeObjectURL(beforeUrl.value)
-    if (afterUrl.value && afterUrl.value.startsWith('blob:')) URL.revokeObjectURL(afterUrl.value)
-
-    beforeUrl.value =
-      typeof props.originalUrl === 'string'
-        ? props.originalUrl
-        : URL.createObjectURL(props.originalUrl)
-    afterUrl.value =
-      typeof props.processedUrl === 'string'
-        ? props.processedUrl
-        : URL.createObjectURL(props.processedUrl as Blob)
+    beforeUrl.value = resolveUrl(props.originalUrl)
+    afterUrl.value = resolveUrl(props.processedUrl)
 
     const img = new Image()
-    img.src = beforeUrl.value
-    await new Promise((resolve, reject) => {
-      img.onload = () => {
-        imageSize.value = { width: img.naturalWidth, height: img.naturalHeight }
-        resolve(true)
-      }
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve()
       img.onerror = reject
+      img.src = beforeUrl.value
     })
 
+    if (id !== loadId) return
+    imageSize.value = { width: img.naturalWidth, height: img.naturalHeight }
     isDecoding.value = false
     nextTick(() => {
-      if (viewportRef.value) {
+      if (id === loadId && viewportRef.value) {
         viewportSize.value = {
           width: viewportRef.value.clientWidth,
           height: viewportRef.value.clientHeight
@@ -112,6 +117,7 @@ const initUrls = async () => {
       }
     })
   } catch {
+    if (id !== loadId) return
     error.value = t('common.image.compare.errorDesc')
     isDecoding.value = false
   }
@@ -234,8 +240,8 @@ const sharedTransformStyle = computed(() => ({
 
 onMounted(initUrls)
 onUnmounted(() => {
-  if (beforeUrl.value.startsWith('blob:')) URL.revokeObjectURL(beforeUrl.value)
-  if (afterUrl.value.startsWith('blob:')) URL.revokeObjectURL(afterUrl.value)
+  loadId++
+  releaseUrls()
 })
 
 watch(() => [props.originalUrl, props.processedUrl], initUrls)
